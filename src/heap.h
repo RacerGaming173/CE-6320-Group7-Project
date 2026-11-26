@@ -81,6 +81,10 @@ public:
     // part keeps its alloc bit. The tail is not coalesced with its successor.
     uint64_t split(uint64_t off, uint64_t asize);
 
+    // Grows allocated block off by absorbing its free successor. The caller
+    // must first unlink that successor from its free structure.
+    void absorb_next_free(uint64_t off);
+
     // Merges free block off with free physical neighbours and returns the merged
     // block's offset. remove_free(nbr) is called for each neighbour before it is
     // absorbed, while its link fields are still intact.

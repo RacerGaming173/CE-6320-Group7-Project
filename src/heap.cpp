@@ -53,6 +53,13 @@ uint64_t Heap::split(uint64_t off, uint64_t asize) {
     return rest;
 }
 
+void Heap::absorb_next_free(uint64_t off) {
+    uint64_t next = next_block(off);
+    uint64_t size = block_size(off) + block_size(next);
+    write_tags(off, size, get(off) & (ALLOC | PREV_ALLOC));
+    set_prev_alloc_bit(off + size, true);
+}
+
 #ifdef HEAP_CHECK
 static bool fail(std::string& err, uint64_t off, const std::string& what) {
     err = "heap check: block @" + std::to_string(off) + ": " + what;
