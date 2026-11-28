@@ -1,5 +1,6 @@
-// Correctness-only replay of a strictly validated bundled trace from stdin.
-#include "free_list_allocator.h"
+// Correctness-only replay of a strictly validated bundled trace from stdin, through
+// the common Allocator interface. Unknown IDs and rejected frees are fatal.
+#include "allocator.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -8,8 +9,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-using Allocator = FreeListAllocator;
-using Policy = Allocator::Policy;
 
 struct Live {
     uint64_t block;
@@ -69,16 +68,10 @@ static uint64_t read_size() {
     return size;
 }
 
-static Policy parse_policy(const std::string& name) {
-    if (name == "implicit") return Policy::Implicit;
-    if (name == "explicit") return Policy::Explicit;
-    if (name == "segregated") return Policy::Segregated;
-    throw std::runtime_error("unknown allocator policy");
-}
-
 int main(int argc, char** argv) {
     if (argc != 4) {
         std::cerr << "usage: replay_allocator_trace POLICY OP_LIMIT RESERVE_BYTES < trace\n"
+                     "       POLICY is implicit, explicit, segregated, or rbtree\n"
                      "       OP_LIMIT=0 reads until EOF\n";
         return EXIT_FAILURE;
     }
@@ -87,7 +80,10 @@ int main(int argc, char** argv) {
     uint64_t operations = 0;
     try {
         const auto limit = std::stoull(argv[2]);
-        Allocator allocator(parse_policy(argv[1]), std::stoull(argv[3]));
+        const auto policy = make_allocator(argv[1]);
+        require(policy != nullptr, "unknown allocator policy");
+        Allocator& allocator = *policy;
+        allocator.init(std::stoull(argv[3]));
         LiveIds ids;
         char operation;
         while ((limit == 0 || operations < limit) && (std::cin >> operation)) {
@@ -95,7 +91,7 @@ int main(int argc, char** argv) {
             const uint8_t mark = static_cast<uint8_t>(id ^ operations);
             if (operation == 'a') {
                 const auto size = read_size();
-                const auto block = allocator.allocate(size);
+                const auto block = allocator.malloc(size);
                 require(block != Allocator::NIL, "allocation failed");
                 const Live entry{block, size, mark};
                 require(ids.emplace(id, entry).second, "allocation ID already live");
@@ -107,12 +103,12 @@ int main(int argc, char** argv) {
                 verify_payload(allocator, old);
                 ids.erase(found);
                 if (operation == 'f') {
-                    allocator.deallocate(old.block);
+                    require(allocator.free(old.block), "allocator rejected the free of a live block");
                 } else {
                     const auto size = read_size();
                     const auto new_id = read_id();
                     require(size > 0, "invalid zero-size realloc in trace");
-                    const auto block = allocator.reallocate(old.block, size);
+                    const auto block = allocator.realloc(old.block, size);
                     require(block != Allocator::NIL, "reallocation failed");
                     const auto* data = allocator.payload_data(block);
                     if (old.bytes == 1) require(data[0] == (old.mark ^ 0xff), "realloc lost data");
@@ -132,8 +128,12 @@ int main(int argc, char** argv) {
         require(limit == 0 ? std::cin.eof() && !std::cin.bad() : operations == limit,
                 "trace ended before requested operation count or input failed");
         validate(allocator, ids);
-        std::cout << argv[1] << ": " << operations << " operations passed, " << ids.size()
-                  << " live IDs, " << allocator.heap().size() << " B simulated heap\n";
+        const AllocStats& s = allocator.stats();
+        std::cout << allocator.name() << ": " << operations << " operations passed, " << ids.size()
+                  << " live IDs, " << allocator.heap().size() << " B simulated heap, "
+                  << (s.fit_searches ? double(s.blocks_examined) / s.fit_searches : 0.0)
+                  << " blocks examined per fit search, " << s.reallocs_in_place << "/" << s.reallocs
+                  << " reallocs in place\n";
     } catch (const std::exception& error) {
         std::cerr << argv[1] << " after " << operations << " operations: " << error.what() << '\n';
         return EXIT_FAILURE;

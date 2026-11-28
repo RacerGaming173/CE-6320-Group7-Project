@@ -63,6 +63,11 @@ public:
     static uint64_t block_of(uint64_t payload_off) { return payload_off - WSIZE; }
     uint64_t payload_capacity(uint64_t off) const { return block_size(off) - OVERHEAD; }
 
+    // O(1) sanity check that off is the header of an allocated block: in bounds,
+    // aligned, and with matching tags. It cannot detect a stale offset whose
+    // space was reused, so callers still track live blocks themselves.
+    bool is_allocated_block(uint64_t off) const;
+
     uint64_t next_block(uint64_t off) const { return off + block_size(off); }
     // Reads the previous block's footer, so it is valid only if that block has one.
     uint64_t prev_block(uint64_t off) const { return off - (get(off - WSIZE) & ~FLAG_MASK); }

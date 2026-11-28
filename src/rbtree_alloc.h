@@ -1,34 +1,30 @@
+// Best-fit policy: free blocks live in a red-black tree keyed by (size, offset).
+// The left, right, and parent|color words are stored in the free block's payload.
 #pragma once
-#include "heap.h"
+#include "allocator.h"
 #include <cstdint>
-#include <unordered_map>
-#ifdef HEAP_CHECK
-#  include <string>
-#endif
 
-class RBTreeAlloc {
+class RBTreeAlloc : public Allocator {
 public:
+    // Header + left + right + parent|color + footer, rounded up to 16.
     static constexpr uint64_t RB_MIN = 6 * Heap::WSIZE;
 
-    RBTreeAlloc() { reset(); }
-    void reset(uint64_t reserve_bytes = 0);
+    explicit RBTreeAlloc(uint64_t reserve_bytes = 0) { init(reserve_bytes); }
 
-    void do_alloc  (uint64_t id, uint64_t req);
-    void do_free   (uint64_t id);
-    void do_realloc(uint64_t old_id, uint64_t req, uint64_t new_id);
-
-    const Heap& heap() const { return heap_; }
+    const char* name() const override { return "rbtree"; }
+    void init(uint64_t reserve_bytes = 0) override;
+    uint64_t malloc(uint64_t bytes) override;
+    bool free(uint64_t block) override;
+    uint64_t realloc(uint64_t block, uint64_t bytes) override;
 
 #ifdef HEAP_CHECK
-    bool check(std::string& err) const;
+    bool check(std::string& err) const override;
 #endif
 
 private:
-    static constexpr uint64_t TNULL = 0;
+    static constexpr uint64_t TNULL = 0;  // offset 0 is the prologue, never a tree node
 
-    Heap     heap_;
     uint64_t root_ = TNULL;
-    std::unordered_map<uint64_t, uint64_t> id_map_;
 
     uint64_t rb_left (uint64_t x) const { return heap_.get(x +   Heap::WSIZE); }
     uint64_t rb_right(uint64_t x) const { return heap_.get(x + 2*Heap::WSIZE); }
@@ -63,7 +59,7 @@ private:
     void     rb_transplant  (uint64_t u, uint64_t v);
     void     rb_insert      (uint64_t off);
     void     rb_delete      (uint64_t off);
-    uint64_t rb_best_fit    (uint64_t min_size) const;
+    uint64_t rb_best_fit    (uint64_t min_size);
 
     uint64_t asize(uint64_t req) const {
         uint64_t s = Heap::block_size_for(req);
@@ -73,4 +69,6 @@ private:
     void     add_free  (uint64_t off) { rb_insert(off); }
     void     remove_free(uint64_t off) { rb_delete(off); }
     uint64_t extend_heap(uint64_t min_sz);
+    uint64_t alloc_block(uint64_t sz);
+    void     release    (uint64_t off);
 };

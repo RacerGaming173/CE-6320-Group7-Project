@@ -1,6 +1,7 @@
 # Free-list allocator handoff
 
-The simulator now has three selectable policies behind one C++17 interface.
+The simulator has three free-list policies behind the common C++17 `Allocator`
+interface.
 Implicit first fit walks the physical heap. Explicit first fit walks a single
 LIFO list of free blocks. Segregated first fit walks size-class lists, starting
 with the smallest class that can satisfy the adjusted request. The policies share
@@ -11,52 +12,52 @@ behavior.
 
 | File | Role |
 | --- | --- |
-| `src/free_list_allocator.h`, `src/free_list_allocator.cpp` | Policy selector, common operations, list management, and optional structural checks |
-| `src/heap.h`, `src/heap.cpp` | Existing heap with the additive `absorb_next_free` primitive |
+| `src/allocator.h`, `src/allocator.cpp` | Common `Allocator` interface for every policy, `AllocStats` counters, and `make_allocator(name)` |
+| `src/free_list_allocator.h`, `src/free_list_allocator.cpp` | The three free-list policies, list management, and optional structural checks |
+| `src/rbtree_alloc.h`, `src/rbtree_alloc.cpp` | Red-black tree best fit, behind the same interface |
+| `src/heap.h`, `src/heap.cpp` | Heap, plus `absorb_next_free` and `is_allocated_block` |
 | `tests/test_free_list_allocator.cpp`, `tests/run_allocator_tests.sh` | Deterministic, randomized, and sanitizer tests |
-| `tests/replay_allocator_trace.cpp` | Correctness-only replay of bundled traces from standard input |
+| `tests/replay_allocator_trace.cpp` | Correctness-only replay of bundled traces from standard input, for any policy |
 
-Add `src/heap.cpp` and `src/free_list_allocator.cpp` to the simulator build.
-The team can use the same `allocate`, `deallocate`, and `reallocate` signatures
-for the red-black tree policy. The policy selector here belongs to the three
-free-list implementations. The eventual simulator driver can use a common
-interface or adapt the concrete allocators at that boundary.
-Construct one allocator per simulation and keep its live header offsets in the
-team's trace ID map. A captured realloc can keep or change its ID regardless of
-whether the simulator's offset changes. After a successful nonzero realloc, update
-both the mapping key if needed and its offset. Keep the old mapping after a
-failed realloc. Remove a mapping when its allocation is freed. A recorded
-zero-size allocation still gets a mapping.
+Every policy derives from `Allocator` and works on header offsets only. The
+replay harness owns the trace ID map. Construct one allocator per simulation
+and keep its live header offsets in that map. A captured realloc can keep or
+change its ID regardless of whether the simulator's offset changes. After a
+successful nonzero realloc, update both the mapping key if needed and its
+offset. Keep the old mapping after a failed realloc. Remove a mapping when its
+allocation is freed. A recorded zero-size allocation still gets a mapping.
 
 ```cpp
-#include "free_list_allocator.h"
+#include "allocator.h"
 
-FreeListAllocator allocator(FreeListAllocator::Policy::Segregated);
-const uint64_t block = allocator.allocate(24);
-if (block != FreeListAllocator::NIL) {
-    allocator.payload_data(block)[0] = 42;
-    allocator.deallocate(block);
+std::unique_ptr<Allocator> allocator = make_allocator("segregated");
+const uint64_t block = allocator->malloc(24);
+if (block != Allocator::NIL) {
+    allocator->payload_data(block)[0] = 42;
+    if (!allocator->free(block)) { /* simulator bug: stop */ }
 }
 ```
 
 | API | Contract |
 | --- | --- |
-| `FreeListAllocator(policy, reserve_bytes = 0)` | Starts with an empty heap. Optional reservation controls host vector capacity. |
-| `allocate(bytes)` | Returns an allocated header offset. A zero-byte request occupies a minimum-size block. Size overflow or failed heap growth returns `NIL`. |
-| `deallocate(block)` | Releases a live block and immediately coalesces. `NIL` is a no-op. |
-| `reallocate(block, bytes)` | Returns the resulting header offset. `reallocate(NIL, bytes)` calls `allocate(bytes)`, including for zero bytes. For a live offset, zero bytes releases it and returns `NIL`. Failure for a positive request leaves the old allocation and data intact. |
+| `make_allocator(name)` | Returns `implicit`, `explicit`, `segregated`, or `rbtree`, or `nullptr` for an unknown name. |
+| `init(reserve_bytes = 0)` | Discards allocations and statistics and restores the prologue and epilogue. The reservation sets host vector capacity. A failed reservation throws and leaves the current state intact. |
+| `malloc(bytes)` | Returns an allocated header offset. A zero-byte request occupies a minimum-size block. Size overflow or failed heap growth returns `NIL`. |
+| `free(block)` | Releases a live block and immediately coalesces. Returns `false` and changes nothing if `block` is not an allocated block, including `NIL`. The harness treats `false` as a simulator bug. |
+| `realloc(block, bytes)` | Returns the resulting header offset. `realloc(NIL, bytes)` calls `malloc(bytes)`, including for zero bytes. For a live offset, zero bytes releases it and returns `NIL`. Failure for a positive request leaves the old allocation and data intact. |
 | `payload_data(block)` | Requires a live header offset. Reacquire the pointer after any operation that might grow or reset the vector. |
 | `heap()` | Read-only access to heap metadata, capacity per block, and extension counters. |
-| `reset(reserve_bytes = 0)` | Discards allocations and restores the prologue and epilogue. A failed reservation throws and leaves the current state intact. As with construction, an invalid or unavailable reservation can raise a standard vector exception. |
-| `check(error)` | Available when all translation units are compiled with `-DHEAP_CHECK`. Runs the heap checker and verifies linked-list structure where applicable. |
+| `stats()` | `AllocStats` counters: mallocs, frees, reallocs, in-place reallocs, fit searches, blocks or tree nodes examined, and fit misses. |
+| `check(error)` | Available when all translation units are compiled with `-DHEAP_CHECK`. Runs the heap checker and verifies the policy's free structure. |
 
 `Heap::NIL` is the all-ones sentinel. Offset zero is the prologue. The API
-expects a live header offset returned by the same allocator. The allocation-tag
-check rejects out-of-range or misaligned offsets, free blocks, and implausible or
-mismatched tags. A rejected free does nothing, and a rejected realloc returns
-`NIL`. This constant-time check cannot authenticate arbitrary aligned interior
-offsets or distinguish a stale offset from an allocation that reused it. Callers
-should manage lifetimes through their live ID map.
+expects a live header offset returned by the same allocator.
+`Heap::is_allocated_block` rejects out-of-range or misaligned offsets, free
+blocks, and implausible or mismatched tags. A rejected free returns `false`,
+and a rejected realloc returns `NIL`. This constant-time check cannot
+authenticate arbitrary aligned interior offsets or distinguish a stale offset
+from an allocation that reused it. Callers should manage lifetimes through
+their live ID map.
 
 ## Heap layout and invariants
 
@@ -128,12 +129,12 @@ allocated size.
    intact. Otherwise, allocate a replacement and reacquire both payload
    addresses before copying. Release the old block after the copy completes.
 
-For example, on an empty heap `allocate(24)` adjusts 24 + 16 to a 48-byte
+For example, on an empty heap `malloc(24)` adjusts 24 + 16 to a 48-byte
 block. A 4,096-byte extension gives header offset 16 and payload offset 24.
-The 4,048-byte remainder starts at header offset 64. `allocate(16)` then uses
-a 32-byte block at 64, leaving a 4,016-byte tail at 96. Calling `deallocate(16)`
+The 4,048-byte remainder starts at header offset 64. `malloc(16)` then uses
+a 32-byte block at 64, leaving a 4,016-byte tail at 96. Calling `free(16)`
 leaves a 48-byte free block between the prologue and the allocated block at 64.
-Calling `deallocate(64)` merges the free predecessor and successor, restoring
+Calling `free(64)` merges the free predecessor and successor, restoring
 one 4,096-byte free block at 16. In the explicit list the merged block becomes
 the head. In the segregated lists it enters the 4,096-byte bin.
 
@@ -208,11 +209,11 @@ disabled.
 ```bash
 mkdir -p build
 g++ -std=c++17 -Wall -Wextra -Werror -O2 -DHEAP_CHECK -Isrc \
-    src/heap.cpp src/free_list_allocator.cpp tests/replay_allocator_trace.cpp \
+    src/*.cpp tests/replay_allocator_trace.cpp \
     -o build/replay_allocator_trace
 
 set -o pipefail
-for policy in implicit explicit segregated; do
+for policy in implicit explicit segregated rbtree; do
     for trace in cfrac espresso alloc-test1 larson1 redis malloc-large; do
         reserve=0
         if [[ "$trace" == malloc-large ]]; then reserve=805306368; fi

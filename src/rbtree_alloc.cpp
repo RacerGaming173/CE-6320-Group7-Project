@@ -1,4 +1,7 @@
+// Red-black tree best-fit policy.
 #include "rbtree_alloc.h"
+#include <cstring>
+#include <utility>
 #ifdef HEAP_CHECK
 #  include <unordered_map>
 #  include <vector>
@@ -193,10 +196,12 @@ void RBTreeAlloc::rb_delete(uint64_t off) {
         rb_delete_fixup(x, xp);
 }
 
-uint64_t RBTreeAlloc::rb_best_fit(uint64_t min_size) const {
+uint64_t RBTreeAlloc::rb_best_fit(uint64_t min_size) {
+    ++stats_.fit_searches;
     uint64_t best = TNULL;
     uint64_t x    = root_;
     while (x) {
+        ++stats_.blocks_examined;
         if (heap_.block_size(x) >= min_size) {
             best = x;
             x = rb_left(x);
@@ -207,10 +212,11 @@ uint64_t RBTreeAlloc::rb_best_fit(uint64_t min_size) const {
     return best;
 }
 
-void RBTreeAlloc::reset(uint64_t reserve_bytes) {
-    heap_.reset(reserve_bytes);
+void RBTreeAlloc::init(uint64_t reserve_bytes) {
+    Heap fresh(reserve_bytes);
+    heap_ = std::move(fresh);
     root_ = TNULL;
-    id_map_.clear();
+    stats_ = {};
 }
 
 uint64_t RBTreeAlloc::rb_split(uint64_t off, uint64_t sz) {
@@ -225,10 +231,10 @@ uint64_t RBTreeAlloc::extend_heap(uint64_t min_sz) {
     return off;
 }
 
-void RBTreeAlloc::do_alloc(uint64_t id, uint64_t req) {
-    uint64_t sz  = asize(req);
+uint64_t RBTreeAlloc::alloc_block(uint64_t sz) {
     uint64_t off = rb_best_fit(sz);
     if (!off) {
+        ++stats_.fit_misses;
         off = extend_heap(sz);
     } else {
         remove_free(off);
@@ -236,52 +242,53 @@ void RBTreeAlloc::do_alloc(uint64_t id, uint64_t req) {
     uint64_t tail = rb_split(off, sz);
     heap_.set_alloc(off, true);
     if (tail) add_free(tail);
-    id_map_[id] = off;
+    return off;
 }
 
-void RBTreeAlloc::do_free(uint64_t id) {
-    auto it = id_map_.find(id);
-    if (it == id_map_.end()) return;
-    uint64_t off = it->second;
-    id_map_.erase(it);
+void RBTreeAlloc::release(uint64_t off) {
     heap_.set_alloc(off, false);
     off = heap_.coalesce(off, [this](uint64_t nbr) { remove_free(nbr); });
     add_free(off);
 }
 
-void RBTreeAlloc::do_realloc(uint64_t old_id, uint64_t req, uint64_t new_id) {
-    auto it = id_map_.find(old_id);
-    if (it == id_map_.end()) return;
-    uint64_t off    = it->second;
-    uint64_t sz     = asize(req);
-    uint64_t cur_sz = heap_.block_size(off);
-    id_map_.erase(it);
+uint64_t RBTreeAlloc::malloc(uint64_t bytes) {
+    ++stats_.mallocs;
+    return alloc_block(asize(bytes));
+}
+
+bool RBTreeAlloc::free(uint64_t block) {
+    if (!heap_.is_allocated_block(block)) return false;
+    ++stats_.frees;
+    release(block);
+    return true;
+}
+
+uint64_t RBTreeAlloc::realloc(uint64_t block, uint64_t bytes) {
+    if (block == NIL) return malloc(bytes);
+    if (!heap_.is_allocated_block(block)) return NIL;
+    if (bytes == 0) {
+        free(block);
+        return NIL;
+    }
+    ++stats_.reallocs;
+    uint64_t sz     = asize(bytes);
+    uint64_t cur_sz = heap_.block_size(block);
 
     if (sz <= cur_sz) {
-        uint64_t tail = rb_split(off, sz);
+        ++stats_.reallocs_in_place;
+        uint64_t tail = rb_split(block, sz);
         if (tail) {
             tail = heap_.coalesce(tail, [this](uint64_t nbr) { remove_free(nbr); });
             add_free(tail);
         }
-        id_map_[new_id] = off;
-        return;
+        return block;
     }
 
-    uint64_t new_off = rb_best_fit(sz);
-    if (!new_off) {
-        new_off = extend_heap(sz);
-    } else {
-        remove_free(new_off);
-    }
-    uint64_t tail = rb_split(new_off, sz);
-    heap_.set_alloc(new_off, true);
-    if (tail) add_free(tail);
-
-    heap_.set_alloc(off, false);
-    off = heap_.coalesce(off, [this](uint64_t nbr) { remove_free(nbr); });
-    add_free(off);
-
-    id_map_[new_id] = new_off;
+    uint64_t moved = alloc_block(sz);
+    // Growth may relocate the vector, so take both payload pointers after it.
+    std::memcpy(payload_data(moved), payload_data(block), cur_sz - Heap::OVERHEAD);
+    release(block);
+    return moved;
 }
 
 #ifdef HEAP_CHECK

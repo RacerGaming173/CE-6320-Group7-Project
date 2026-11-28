@@ -1,6 +1,8 @@
+// Implicit, explicit (LIFO), and segregated first-fit policies.
 #include "free_list_allocator.h"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -17,19 +19,28 @@ static uint64_t adjusted_size(uint64_t bytes) {
     return bytes > max_request ? Heap::NIL : Heap::block_size_for(bytes);
 }
 
-FreeListAllocator::FreeListAllocator(Policy policy, std::size_t reserve_bytes)
-    : policy_(policy), heap_(reserve_bytes) {
-    heads_.fill(NIL);
+FreeListAllocator::FreeListAllocator(Policy policy, uint64_t reserve_bytes) : policy_(policy) {
+    init(reserve_bytes);
 }
 
-void FreeListAllocator::reset(std::size_t reserve_bytes) {
-    // A failed reservation leaves the existing heap intact.
-    Heap empty(reserve_bytes);
-    heap_ = std::move(empty);
-    heads_.fill(NIL);
+const char* FreeListAllocator::name() const {
+    switch (policy_) {
+    case Policy::Implicit: return "implicit";
+    case Policy::Explicit: return "explicit";
+    case Policy::Segregated: return "segregated";
+    }
+    return "?";
 }
 
-uint64_t FreeListAllocator::find_fit(uint64_t block_size) const {
+void FreeListAllocator::init(uint64_t reserve_bytes) {
+    Heap fresh(reserve_bytes);
+    heap_ = std::move(fresh);
+    heads_.fill(NIL);
+    stats_ = {};
+}
+
+uint64_t FreeListAllocator::find_fit(uint64_t block_size) {
+    ++stats_.fit_searches;
     if (policy_ == Policy::Explicit) return find_list_fit(heads_.front(), block_size);
     if (policy_ == Policy::Segregated) {
         for (std::size_t bin = size_class(block_size); bin < heads_.size(); ++bin) {
@@ -41,13 +52,15 @@ uint64_t FreeListAllocator::find_fit(uint64_t block_size) const {
 
     for (uint64_t block = Heap::FIRST_BLOCK; !heap_.is_epilogue(block);
          block = heap_.next_block(block)) {
+        ++stats_.blocks_examined;
         if (!heap_.is_alloc(block) && heap_.block_size(block) >= block_size) return block;
     }
     return NIL;
 }
 
-uint64_t FreeListAllocator::find_list_fit(uint64_t head, uint64_t block_size) const {
+uint64_t FreeListAllocator::find_list_fit(uint64_t head, uint64_t block_size) {
     for (uint64_t block = head; block != NIL; block = heap_.link_next(block)) {
+        ++stats_.blocks_examined;
         if (heap_.block_size(block) >= block_size) return block;
     }
     return NIL;
@@ -109,7 +122,7 @@ void FreeListAllocator::split_tail(uint64_t block, uint64_t block_size) {
     insert_free(coalesce(tail));
 }
 
-uint64_t FreeListAllocator::allocate(uint64_t bytes) {
+uint64_t FreeListAllocator::alloc_block(uint64_t bytes) {
     const uint64_t block_size = adjusted_size(bytes);
     if (block_size == NIL) return NIL;
 
@@ -117,6 +130,7 @@ uint64_t FreeListAllocator::allocate(uint64_t bytes) {
     if (block != NIL) {
         remove_free(block);
     } else {
+        ++stats_.fit_misses;
         block = extend_for(block_size);
         if (block == NIL) return NIL;
     }
@@ -126,53 +140,56 @@ uint64_t FreeListAllocator::allocate(uint64_t bytes) {
     return block;
 }
 
-bool FreeListAllocator::has_allocated_tags(uint64_t block) const {
-    if (block < Heap::FIRST_BLOCK || block >= heap_.epilogue() || block % Heap::ALIGN != 0) {
-        return false;
-    }
-    const uint64_t tag = heap_.get(block);
-    const uint64_t size = tag & ~Heap::FLAG_MASK;
-    return (tag & Heap::ALLOC) && !(tag & Heap::FLAG_MASK & ~(Heap::ALLOC | Heap::PREV_ALLOC)) &&
-           size >= Heap::MIN_BLOCK && size <= heap_.epilogue() - block &&
-           heap_.get(block + size - Heap::WSIZE) == tag;
-}
-
-void FreeListAllocator::deallocate(uint64_t block) {
-    if (!has_allocated_tags(block)) return;
+void FreeListAllocator::release(uint64_t block) {
     heap_.set_alloc(block, false);
     insert_free(coalesce(block));
 }
 
-uint64_t FreeListAllocator::reallocate(uint64_t block, uint64_t bytes) {
-    if (block == NIL) return allocate(bytes);
-    if (!has_allocated_tags(block)) return NIL;
+uint64_t FreeListAllocator::malloc(uint64_t bytes) {
+    ++stats_.mallocs;
+    return alloc_block(bytes);
+}
+
+bool FreeListAllocator::free(uint64_t block) {
+    if (!heap_.is_allocated_block(block)) return false;
+    ++stats_.frees;
+    release(block);
+    return true;
+}
+
+uint64_t FreeListAllocator::realloc(uint64_t block, uint64_t bytes) {
+    if (block == NIL) return malloc(bytes);
+    if (!heap_.is_allocated_block(block)) return NIL;
     if (bytes == 0) {
-        deallocate(block);
+        free(block);
         return NIL;
     }
 
     const uint64_t block_size = adjusted_size(bytes);
     if (block_size == NIL) return NIL;
+    ++stats_.reallocs;
 
     const uint64_t old_size = heap_.block_size(block);
     if (block_size <= old_size) {
+        ++stats_.reallocs_in_place;
         split_tail(block, block_size);
         return block;
     }
 
     const uint64_t next = heap_.next_block(block);
     if (!heap_.is_alloc(next) && heap_.block_size(next) >= block_size - old_size) {
+        ++stats_.reallocs_in_place;
         remove_free(next);
         heap_.absorb_next_free(block);
         split_tail(block, block_size);
         return block;
     }
 
-    const uint64_t replacement = allocate(bytes);
+    const uint64_t replacement = alloc_block(bytes);
     if (replacement == NIL) return NIL;
     // Growth may relocate the vector, so resolve both payload addresses here.
     std::memcpy(payload_data(replacement), payload_data(block), old_size - Heap::OVERHEAD);
-    deallocate(block);
+    release(block);
     return replacement;
 }
 

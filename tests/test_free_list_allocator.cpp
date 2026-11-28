@@ -1,3 +1,4 @@
+// Deterministic, corruption, and randomized tests for the three free-list policies.
 #include "free_list_allocator.h"
 
 #include <algorithm>
@@ -8,12 +9,11 @@
 #include <stdexcept>
 #include <vector>
 
-using Allocator = FreeListAllocator;
-using Policy = Allocator::Policy;
+using Policy = FreeListAllocator::Policy;
 using Offset = uint64_t;
 
 static constexpr Offset NIL = Allocator::NIL;
-static constexpr uint64_t CHUNK = Allocator::GROWTH_CHUNK;
+static constexpr uint64_t CHUNK = FreeListAllocator::GROWTH_CHUNK;
 
 #define REQUIRE(condition)                                                      \
     do {                                                                        \
@@ -27,7 +27,7 @@ static void check(const Allocator& allocator) {
 }
 
 static Offset allocate(Allocator& allocator, uint64_t bytes) {
-    const Offset block = allocator.allocate(bytes);
+    const Offset block = allocator.malloc(bytes);
     REQUIRE(block != NIL);
     check(allocator);
     REQUIRE(allocator.heap().is_alloc(block));
@@ -40,7 +40,7 @@ static Offset take_block(Allocator& allocator, uint64_t size) {
 }
 
 static void release(Allocator& allocator, Offset block) {
-    allocator.deallocate(block);
+    REQUIRE(allocator.free(block));
     check(allocator);
 }
 
@@ -50,7 +50,7 @@ static void expect_free(const Allocator& allocator, Offset block, uint64_t size)
 }
 
 static void test_placement(Policy policy) {
-    Allocator allocator(policy);
+    FreeListAllocator allocator(policy);
     const Heap& heap = allocator.heap();
     check(allocator);
     REQUIRE(heap.size() == Heap::INITIAL_SIZE && heap.epilogue() == Heap::FIRST_BLOCK);
@@ -65,7 +65,7 @@ static void test_placement(Policy policy) {
     REQUIRE(allocate(allocator, 8) == zero);
 
     for (uint64_t remainder : {uint64_t{0}, Heap::ALIGN, Heap::MIN_BLOCK}) {
-        allocator.reset();
+        allocator.init();
         check(allocator);
         const Offset first = take_block(allocator, CHUNK - remainder);
         REQUIRE(first == Heap::FIRST_BLOCK);
@@ -78,10 +78,10 @@ static void test_placement(Policy policy) {
 }
 
 static void test_coalesce(Policy policy) {
-    Allocator allocator(policy);
+    FreeListAllocator allocator(policy);
     for (bool free_left : {false, true}) {
         for (bool free_right : {false, true}) {
-            allocator.reset();
+            allocator.init();
             allocate(allocator, 16);
             const Offset left = allocate(allocator, 16);
             const Offset middle = allocate(allocator, 16);
@@ -100,14 +100,14 @@ static void test_coalesce(Policy policy) {
 }
 
 static void test_extension(Policy policy) {
-    Allocator allocator(policy);
+    FreeListAllocator allocator(policy);
     const Heap& heap = allocator.heap();
     take_block(allocator, CHUNK);
     const auto end = heap.epilogue();
     REQUIRE(allocate(allocator, 16) == end);
     REQUIRE(heap.size() == Heap::INITIAL_SIZE + 2 * CHUNK);
 
-    allocator.reset();
+    allocator.init();
     const auto first = allocate(allocator, 16);
     const uint64_t large = 16 * 1024;
     const auto next = allocate(allocator, large);
@@ -117,7 +117,7 @@ static void test_extension(Policy policy) {
     release(allocator, next);
     expect_free(allocator, first, heap.size() - Heap::INITIAL_SIZE);
 
-    allocator.reset();
+    allocator.init();
     constexpr uint64_t huge = 26 * 1024 * 1024;
     const auto big = allocate(allocator, huge);
     allocator.payload_data(big)[huge - 1] = 43;
@@ -148,7 +148,7 @@ static void verify(Allocator& allocator, const Live& live, uint64_t bytes) {
 }
 
 static void test_realloc(Policy policy) {
-    Allocator allocator(policy);
+    FreeListAllocator allocator(policy);
     const Heap& heap = allocator.heap();
     const Offset left = allocate(allocator, 16);
     const Offset block = allocate(allocator, 160);
@@ -159,67 +159,67 @@ static void test_realloc(Policy policy) {
     release(allocator, left);
     release(allocator, right);
 
-    REQUIRE(allocator.reallocate(block, 144) == block);
+    REQUIRE(allocator.realloc(block, 144) == block);
     REQUIRE(heap.block_size(block) == 176);  // 16-byte remainder is too small
     verify(allocator, {block, 160, 43}, 144);
-    REQUIRE(allocator.reallocate(block, 160) == block); // back within current capacity
+    REQUIRE(allocator.realloc(block, 160) == block); // back within current capacity
     check(allocator);
     verify(allocator, {block, 160, 43}, 144);
-    REQUIRE(allocator.reallocate(block, 32) == block);
+    REQUIRE(allocator.realloc(block, 32) == block);
     check(allocator);
     expect_free(allocator, block + 48, 304);  // shrink tail merged with right
     verify(allocator, {block, 32, 43}, 32);
 
-    REQUIRE(allocator.reallocate(block, 160) == block);
+    REQUIRE(allocator.realloc(block, 160) == block);
     check(allocator);
     expect_free(allocator, block + 176, 176); // growing leaves a new free tail
     expect_free(allocator, left, Heap::MIN_BLOCK);
     verify(allocator, {block, 32, 43}, 32);
 
-    REQUIRE(allocator.reallocate(block, 336) == block);
+    REQUIRE(allocator.realloc(block, 336) == block);
     REQUIRE(heap.block_size(block) == 352); // exact growth with a free predecessor
     check(allocator);
     fill(allocator, {block, 336, 111});
-    const Offset moved = allocator.reallocate(block, 64 * 1024);
+    const Offset moved = allocator.realloc(block, 64 * 1024);
     REQUIRE(moved != NIL && moved != block);
     check(allocator);
     verify(allocator, {moved, 336, 111}, 336);
     verify(allocator, {guard, 16, 21}, 16);
     expect_free(allocator, left, Heap::MIN_BLOCK + 352);
-    REQUIRE(allocator.reallocate(moved, 0) == NIL);
+    REQUIRE(allocator.realloc(moved, 0) == NIL);
     check(allocator);
 }
 
 static void test_inputs(Policy policy) {
-    Allocator allocator(policy);
+    FreeListAllocator allocator(policy);
     const Heap& heap = allocator.heap();
-    const Offset zero = allocator.reallocate(NIL, 0);
-    const Offset block = allocator.reallocate(NIL, 64);
+    const Offset zero = allocator.realloc(NIL, 0);
+    const Offset block = allocator.realloc(NIL, 64);
     REQUIRE(zero != NIL && block != NIL && zero != block);
     REQUIRE(heap.block_size(zero) == Heap::MIN_BLOCK);
     std::memset(allocator.payload_data(block), 0, 64);
     const auto initial_size = heap.size();
     for (auto invalid : {NIL, Heap::PROLOGUE, heap.epilogue(), block + 1, block + 16}) {
-        allocator.deallocate(invalid);
-        if (invalid != NIL) REQUIRE(allocator.reallocate(invalid, 32) == NIL);
+        REQUIRE(!allocator.free(invalid));
+        if (invalid != NIL) REQUIRE(allocator.realloc(invalid, 32) == NIL);
         check(allocator);
     }
 
     constexpr uint64_t max = std::numeric_limits<uint64_t>::max();
     // Exercise adjustment overflow, heap addition overflow, and vector max_size.
     for (auto bytes : {max, max - Heap::OVERHEAD, max - 63, uint64_t{1} << 63}) {
-        REQUIRE(allocator.allocate(bytes) == NIL);
-        REQUIRE(allocator.reallocate(block, bytes) == NIL);
+        REQUIRE(allocator.malloc(bytes) == NIL);
+        REQUIRE(allocator.realloc(block, bytes) == NIL);
         REQUIRE(heap.size() == initial_size);
         REQUIRE(heap.is_alloc(block));
         for (std::size_t i = 0; i < 64; ++i) REQUIRE(allocator.payload_data(block)[i] == 0);
         check(allocator);
     }
     release(allocator, zero);
-    release(allocator, zero);
-    REQUIRE(allocator.reallocate(zero, 16) == NIL);
+    REQUIRE(!allocator.free(zero)); // double free is rejected
+    REQUIRE(allocator.realloc(zero, 16) == NIL);
     release(allocator, block);
-    REQUIRE(allocator.reallocate(block, 16) == NIL);
+    REQUIRE(allocator.realloc(block, 16) == NIL);
     check(allocator);
 }
 
@@ -243,7 +243,7 @@ static void test_heap_absorb_successor() {
 }
 
 static void test_search_order(Policy policy) {
-    Allocator allocator(policy);
+    FreeListAllocator allocator(policy);
     const auto first = take_block(allocator, 128);
     allocate(allocator, 16);
     const auto small = take_block(allocator, 64);
@@ -261,7 +261,7 @@ static void test_search_order(Policy policy) {
 }
 
 static void test_explicit_unlink() {
-    Allocator allocator(Policy::Explicit);
+    FreeListAllocator allocator(Policy::Explicit);
     std::vector<Offset> blocks;
     for (uint64_t size : {256, 192, 128, 64}) {
         blocks.push_back(take_block(allocator, size));
@@ -278,7 +278,7 @@ static void test_explicit_unlink() {
 }
 
 static void test_bin_boundary(Allocator& allocator, uint64_t bound) {
-    allocator.reset();
+    allocator.init();
     const Offset at_bound = take_block(allocator, bound);
     allocate(allocator, 16);
     const Offset above = take_block(allocator, bound + Heap::ALIGN);
@@ -291,13 +291,13 @@ static void test_bin_boundary(Allocator& allocator, uint64_t bound) {
 }
 
 static void test_segregated_bins() {
-    Allocator allocator(Policy::Segregated);
+    FreeListAllocator allocator(Policy::Segregated);
     test_bin_boundary(allocator, 48);
     for (uint64_t bound = 32; bound <= 32 * 1024 * 1024; bound *= 2) {
         test_bin_boundary(allocator, bound);
     }
 
-    allocator.reset();
+    allocator.init();
     const Offset small = take_block(allocator, 80);
     allocate(allocator, 16);
     const Offset large = take_block(allocator, 112);
@@ -306,7 +306,7 @@ static void test_segregated_bins() {
     release(allocator, small);
     REQUIRE(take_block(allocator, 96) == large); // skip too-small head in same bin
 
-    allocator.reset();
+    allocator.init();
     const Offset first = take_block(allocator, 96);
     const Offset second = take_block(allocator, 48);
     allocate(allocator, 16);
@@ -318,7 +318,7 @@ static void test_segregated_bins() {
 }
 
 static void test_checker() {
-    Allocator allocator(Policy::Explicit);
+    FreeListAllocator allocator(Policy::Explicit);
     const Offset first = allocate(allocator, 16);
     const Offset guard = allocate(allocator, 16);
     release(allocator, first);
@@ -340,7 +340,7 @@ static void test_checker() {
     heap.set_link_prev(tail, first);
     check(allocator);
 
-    Allocator segregated(Policy::Segregated);
+    FreeListAllocator segregated(Policy::Segregated);
     const Offset small = allocate(segregated, 16);
     const Offset neighbor = allocate(segregated, 64);
     allocate(segregated, 16);
@@ -367,7 +367,7 @@ static void record_live(Allocator& allocator, const std::vector<Live>& active, c
 static constexpr uint64_t SEED = 0x632007;
 
 static void stress(Policy policy, std::size_t operations) {
-    Allocator allocator(policy);
+    FreeListAllocator allocator(policy);
     std::vector<Live> active;
     std::mt19937_64 random(SEED);
     std::size_t allocations = 0, frees = 0, reallocations = 0, peak = 0;
@@ -382,7 +382,7 @@ static void stress(Policy policy, std::size_t operations) {
             const auto action = random() % 100;
             if (active.empty() || (action < 40 && active.size() < 96)) {
                 const uint64_t bytes = random_size();
-                const auto block = allocator.allocate(bytes);
+                const auto block = allocator.malloc(bytes);
                 REQUIRE(block != NIL);
                 const Live live{block, bytes, random()};
                 record_live(allocator, active, live);
@@ -395,11 +395,11 @@ static void stress(Policy policy, std::size_t operations) {
                 active[index] = active.back();
                 active.pop_back();
                 if (action < 75) {
-                    allocator.deallocate(old.block);
+                    REQUIRE(allocator.free(old.block));
                     ++frees;
                 } else {
                     const uint64_t bytes = random_size();
-                    const auto block = allocator.reallocate(old.block, bytes);
+                    const auto block = allocator.realloc(old.block, bytes);
                     if (bytes == 0) {
                         REQUIRE(block == NIL);
                     } else {

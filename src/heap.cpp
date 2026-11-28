@@ -53,6 +53,14 @@ uint64_t Heap::split(uint64_t off, uint64_t asize) {
     return rest;
 }
 
+bool Heap::is_allocated_block(uint64_t off) const {
+    if (off < FIRST_BLOCK || off >= epilogue() || off % ALIGN != 0) return false;
+    uint64_t tag = get(off);
+    uint64_t size = tag & ~FLAG_MASK;
+    return (tag & ALLOC) && !(tag & FLAG_MASK & ~(ALLOC | PREV_ALLOC)) && size >= MIN_BLOCK &&
+           size <= epilogue() - off && get(off + size - WSIZE) == tag;
+}
+
 void Heap::absorb_next_free(uint64_t off) {
     uint64_t next = next_block(off);
     uint64_t size = block_size(off) + block_size(next);

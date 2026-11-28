@@ -9,13 +9,21 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 ```
 .
 ├── README.md
+├── ALLOCATOR_HANDOFF.md     notes on the free-list policies (API, invariants, results)
 ├── docs/                    project context, proposal, report drafts
 ├── src/                     simulator sources
-│   └── heap.h, heap.cpp     simulated heap: sbrk-style growth, boundary tags,
-│                            split/coalesce primitives, heap checker (HEAP_CHECK)
-├── tests/                   dev-only unit tests, NOT called by run.sh
+│   ├── heap.h, heap.cpp     simulated heap: sbrk-style growth, boundary tags,
+│   │                        split/coalesce primitives, heap checker (HEAP_CHECK)
+│   ├── allocator.h, .cpp    common policy interface (init/malloc/free/realloc,
+│   │                        stats counters) and make_allocator(name)
+│   ├── free_list_allocator.h, .cpp  implicit, explicit (LIFO), segregated first fit
+│   └── rbtree_alloc.h, .cpp         red-black tree best fit
+├── tests/                   dev-only tests, NOT called by run.sh
 │   ├── test_heap.cpp        heap tests (unit, checker negative, random stress)
-│   └── run_tests.sh         builds + runs tests at -O2 and with ASan/UBSan
+│   ├── run_tests.sh         builds + runs the heap tests at -O2 and with ASan/UBSan
+│   ├── test_free_list_allocator.cpp  free-list policy tests (unit, corruption, stress)
+│   ├── run_allocator_tests.sh        builds + runs them at -O2 and with ASan/UBSan
+│   └── replay_allocator_trace.cpp    replays one trace through any policy with checks
 ├── traces/                  bundled workloads (input data for run.sh)
 │   ├── *.trace.gz           one gzip'd text trace per benchmark
 │   ├── stats.csv            statistics of the bundled (truncated) traces
@@ -30,17 +38,28 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 
 ## Running the tests
 
-`run.sh` (the grading entry point) is not written yet. To test the heap on
+`run.sh` (the grading entry point) is not written yet. To run the tests on
 Linux or WSL with g++ or clang++:
 
 ```bash
-bash tests/run_tests.sh            # default 100000 random stress ops
-bash tests/run_tests.sh 1000000    # longer stress run (release build only)
+bash tests/run_tests.sh            # heap only, default 100000 random stress ops
+bash tests/run_allocator_tests.sh  # free-list policies
 ```
 
-The tests use no allocation policy. They call the heap's primitives (`extend`,
-`split`, `set_alloc`, `coalesce`) directly and run the heap checker after every
-operation.
+The heap tests use no allocation policy. They call the heap's primitives
+(`extend`, `split`, `set_alloc`, `coalesce`) directly and run the heap checker
+after every operation.
+
+To replay one bundled trace through a policy (`implicit`, `explicit`,
+`segregated`, or `rbtree`) with heap checks and payload checks:
+
+```bash
+g++ -std=c++17 -O2 -DHEAP_CHECK -Isrc src/*.cpp tests/replay_allocator_trace.cpp -o build/replay
+gzip -dc traces/redis.trace.gz | ./build/replay rbtree 0 0   # POLICY OP_LIMIT RESERVE_BYTES
+```
+
+malloc-large needs about 520 MB of simulated heap. Pass `805306368` as
+`RESERVE_BYTES` for it so the vector doesn't double while growing.
 
 ## Simulated heap layout
 
