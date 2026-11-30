@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Compiles the simulator, replays every bundled trace through every policy, and
-# writes results/metrics.csv, results/fragmentation.csv, and results/summary.txt.
-# Takes no arguments.
+# Compiles the simulator, replays every bundled trace through every policy,
+# writes results/metrics.csv, results/fragmentation.csv, and results/summary.txt,
+# then draws SVG charts into results/plots/. Takes no arguments.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -14,7 +14,7 @@ else
     exit 1
 fi
 
-mkdir -p build/traces results
+mkdir -p build/traces results/plots
 
 echo "== compiling with $CXX =="
 "$CXX" -std=c++17 -Wall -Wextra -O2 -Isrc src/*.cpp -o build/allocsim
@@ -31,4 +31,13 @@ done
 echo "== replaying =="
 ./build/allocsim --stats traces/stats.csv results build/traces/*.trace
 
-echo "Done. See results/summary.txt"
+# The charts are extra; a plotting failure must not fail the run.
+echo "== plotting =="
+if "$CXX" -std=c++17 -Wall -Wextra -O2 src/plot/plot_results.cpp -o build/plot_results &&
+    ./build/plot_results results; then
+    :
+else
+    echo "run.sh: plotting failed; the CSV results and summary are complete" >&2
+fi
+
+echo "Done. See results/summary.txt and results/plots/"

@@ -3,6 +3,9 @@
 #pragma once
 #include "allocator.h"
 #include <cstdint>
+#ifdef HEAP_CHECK
+#include <vector>
+#endif
 
 class RBTreeAlloc : public Allocator {
 public:
@@ -71,4 +74,18 @@ private:
     uint64_t extend_heap(uint64_t min_sz);
     uint64_t alloc_block(uint64_t sz);
     void     release    (uint64_t off);
+
+#ifdef HEAP_CHECK
+    struct Key { uint64_t size, off; };
+    struct VerifyState {
+        int max_depth;
+        uint64_t max_nodes;
+        std::vector<uint64_t> nodes;
+        std::string* err;
+    };
+    // Returns the subtree's black height, or -1 with *st.err set. Every key in
+    // the subtree must lie strictly between lo and hi (nullptr means unbounded).
+    int rb_verify(uint64_t x, uint64_t parent, bool parent_red, const Key* lo, const Key* hi,
+                  int depth, VerifyState& st) const;
+#endif
 };

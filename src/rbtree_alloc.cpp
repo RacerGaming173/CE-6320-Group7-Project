@@ -3,7 +3,7 @@
 #include <cstring>
 #include <utility>
 #ifdef HEAP_CHECK
-#  include <unordered_map>
+#  include <unordered_set>
 #  include <vector>
 #endif
 
@@ -292,20 +292,60 @@ uint64_t RBTreeAlloc::realloc(uint64_t block, uint64_t bytes) {
 }
 
 #ifdef HEAP_CHECK
+int RBTreeAlloc::rb_verify(uint64_t x, uint64_t parent, bool parent_red, const Key* lo,
+                           const Key* hi, int depth, VerifyState& st) const {
+    if (x == TNULL) return 1;  // null leaves count as black
+    auto fail = [&](const std::string& what) {
+        *st.err = "rbtree: node @" + std::to_string(x) + ": " + what;
+        return -1;
+    };
+    // Bounds come first, so a corrupt link never makes us read outside the heap.
+    if (depth > st.max_depth) return fail("deeper than any red-black tree of this size");
+    if (st.nodes.size() >= st.max_nodes) return fail("more tree nodes than free blocks (cycle?)");
+    if (x < Heap::FIRST_BLOCK || x % Heap::ALIGN != 0 || x + RB_MIN > heap_.epilogue())
+        return fail("offset is out of bounds or misaligned");
+    if (heap_.is_alloc(x)) return fail("node is an allocated block");
+    const uint64_t size = heap_.block_size(x);
+    if (size < RB_MIN) return fail("block is smaller than RB_MIN");
+    const uint64_t pword = heap_.get(x + 3 * Heap::WSIZE);
+    if (pword & (Heap::ALIGN - 2)) return fail("parent word has stray low bits");  // bit 0 is color
+    if (rb_par(x) != parent) return fail("parent link is wrong");
+    const bool red = pword & 1;
+    if (red && parent_red) return fail("red node has a red parent");
+    if (lo && rb_cmp(size, x, lo->size, lo->off) <= 0) return fail("out of (size, offset) order");
+    if (hi && rb_cmp(size, x, hi->size, hi->off) >= 0) return fail("out of (size, offset) order");
+    st.nodes.push_back(x);
+
+    const Key key{size, x};
+    const int left = rb_verify(rb_left(x), x, red, lo, &key, depth + 1, st);
+    if (left < 0) return -1;
+    const int right = rb_verify(rb_right(x), x, red, &key, hi, depth + 1, st);
+    if (right < 0) return -1;
+    if (left != right) return fail("black heights of the two subtrees differ");
+    return left + (red ? 0 : 1);
+}
+
 bool RBTreeAlloc::check(std::string& err) const {
-    std::unordered_map<uint64_t, bool> in_tree;
-    uint64_t tree_count = 0;
-    std::vector<uint64_t> stk;
-    if (root_) stk.push_back(root_);
-    while (!stk.empty()) {
-        uint64_t x = stk.back(); stk.pop_back();
-        in_tree[x] = true;
-        ++tree_count;
-        if (rb_right(x)) stk.push_back(rb_right(x));
-        if (rb_left(x))  stk.push_back(rb_left(x));
+    if (!heap_.check(err)) return false;
+    uint64_t n_free = 0;
+    for (uint64_t b = Heap::FIRST_BLOCK; !heap_.is_epilogue(b); b = heap_.next_block(b))
+        if (!heap_.is_alloc(b)) ++n_free;
+
+    // A red-black tree with n nodes has height at most 2 * log2(n + 1).
+    int log2 = 0;
+    for (uint64_t n = n_free + 1; n > 1; n >>= 1) ++log2;
+    VerifyState st{2 * (log2 + 1), n_free, {}, &err};
+    st.nodes.reserve(n_free);
+    if (rb_verify(root_, TNULL, false, nullptr, nullptr, 1, st) < 0) return false;
+    if (rb_is_red(root_)) {
+        err = "rbtree: root @" + std::to_string(root_) + " is red";
+        return false;
     }
-    return heap_.check(err,
-        [&](uint64_t off) { return in_tree.count(off) > 0; },
-        tree_count);
+
+    // Strict key order makes the nodes distinct, so matching the count and
+    // membership means the tree holds exactly the free blocks.
+    std::unordered_set<uint64_t> in_tree(st.nodes.begin(), st.nodes.end());
+    return heap_.check(err, [&](uint64_t off) { return in_tree.count(off) > 0; },
+                       st.nodes.size());
 }
 #endif
