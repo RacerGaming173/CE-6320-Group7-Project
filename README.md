@@ -9,20 +9,23 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 ```
 .
 ├── README.md
-├── ALLOCATOR_HANDOFF.md     notes on the free-list policies (API, invariants, results)
-├── docs/                    project context, proposal, report drafts
 ├── src/                     simulator sources
 │   ├── heap.h, heap.cpp     simulated heap: sbrk-style growth, boundary tags,
 │   │                        split/coalesce primitives, heap checker (HEAP_CHECK)
 │   ├── allocator.h, .cpp    common policy interface (init/malloc/free/realloc,
 │   │                        stats counters) and make_allocator(name)
 │   ├── free_list_allocator.h, .cpp  implicit, explicit (LIFO), segregated first fit
-│   └── rbtree_alloc.h, .cpp         red-black tree best fit
+│   ├── rbtree_alloc.h, .cpp         red-black tree best fit
+│   └── block_table.h, .cpp  trace-ID map for the replay harness: a hash table
+│                            with linear probing (trace ID to header offset)
 ├── tests/                   dev-only tests, NOT called by run.sh
 │   ├── test_heap.cpp        heap tests (unit, checker negative, random stress)
 │   ├── run_tests.sh         builds + runs the heap tests at -O2 and with ASan/UBSan
 │   ├── test_free_list_allocator.cpp  free-list policy tests (unit, corruption, stress)
 │   ├── run_allocator_tests.sh        builds + runs them at -O2 and with ASan/UBSan
+│   ├── test_block_table.cpp          block table tests (unit, tombstones, resize, and
+│   │                                 a random stress run checked against std::unordered_map)
+│   ├── run_block_table_tests.sh      builds + runs them at -O2 and with ASan/UBSan
 │   └── replay_allocator_trace.cpp    replays one trace through any policy with checks
 ├── traces/                  bundled workloads (input data for run.sh)
 │   ├── *.trace.gz           one gzip'd text trace per benchmark
@@ -42,8 +45,9 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 Linux or WSL with g++ or clang++:
 
 ```bash
-bash tests/run_tests.sh            # heap only, default 100000 random stress ops
-bash tests/run_allocator_tests.sh  # free-list policies
+bash tests/run_tests.sh              # heap only, default 100000 random stress ops
+bash tests/run_allocator_tests.sh    # free-list policies
+bash tests/run_block_table_tests.sh  # trace-ID hash table
 ```
 
 The heap tests use no allocation policy. They call the heap's primitives

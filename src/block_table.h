@@ -1,6 +1,6 @@
-// Open-addressing hash table mapping block IDs to heap header offsets.
-// Policy-independent; shared by all four allocation policies.
-// Uses linear probing with tombstone deletion and power-of-2 capacity.
+// Trace-ID map for the replay harness. Maps each trace ID to its block's header
+// offset, and works the same for every allocation policy. Open addressing with
+// linear probing, tombstone deletion, and a power-of-2 capacity.
 #pragma once
 
 #include <cstdint>
@@ -12,7 +12,7 @@ public:
 
     explicit BlockTable(uint64_t initial_capacity = 16);
 
-    // Inserts id -> offset. Returns false if id is already present (no-op).
+    // Maps id to offset. Returns false and changes nothing if id is already present.
     bool insert(uint64_t id, uint64_t offset);
 
     // Returns the stored offset for id, or NIL if id is not in the table.
@@ -38,7 +38,8 @@ private:
         State    state = State::Empty;
     };
 
-    // MurmurHash3 finalizer — good avalanche for sequential IDs.
+    // MurmurHash3 finalizer. Pointer IDs are 16-byte aligned, so their low bits
+    // are always zero; mixing all 64 bits spreads them across slots.
     static uint64_t mix(uint64_t k) {
         k ^= k >> 33;
         k *= 0xff51afd7ed558ccdULL;

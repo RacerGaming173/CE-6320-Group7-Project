@@ -1,3 +1,4 @@
+// Linear-probing hash table for the trace-ID map.
 #include "block_table.h"
 
 BlockTable::BlockTable(uint64_t initial_capacity) {
@@ -25,8 +26,9 @@ uint64_t BlockTable::find_slot(uint64_t key, bool& found) const {
         }
         idx = (idx + 1) & mask;
     }
-    // Unreachable when load factor is maintained below 0.75:
-    // at least one Empty slot always exists before the loop exhausts.
+    // Reached when no slot is Empty. The load factor counts only live entries,
+    // so tombstones can fill every free slot on delete-heavy traces (larson1).
+    // TODO: count tombstones toward the load factor and rebuild when they do.
     found = false;
     return first_dead < cap_ ? first_dead : cap_;
 }
@@ -47,7 +49,7 @@ void BlockTable::grow() {
 }
 
 bool BlockTable::insert(uint64_t id, uint64_t offset) {
-    // Grow before probing so the invariant (at least one empty slot) holds.
+    // Keeps live entries under 75% of capacity. Tombstones are not counted.
     if (size_ * 4 >= cap_ * 3) grow();
     bool found;
     uint64_t idx = find_slot(id, found);

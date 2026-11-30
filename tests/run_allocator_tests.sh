@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Dev-only allocator correctness tests. The original heap suite runs separately.
+# Builds and runs the free-list policy tests at -O2 and with ASan/UBSan.
+# Dev-only, not called by run.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CXX=${CXX:-$(command -v g++ || command -v clang++)}

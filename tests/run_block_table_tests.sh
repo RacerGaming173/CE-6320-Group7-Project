@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds and runs the block table tests twice: optimized and with ASan/UBSan.
+# Builds and runs the block table tests at -O2 and with ASan/UBSan.
+# Dev-only, not called by run.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CXX=${CXX:-$(command -v g++ || command -v clang++)}

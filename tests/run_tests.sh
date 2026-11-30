@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Dev-only: builds and runs the unit tests twice, once optimized and once with
-# ASan/UBSan. Not called by run.sh.
+# Builds and runs the heap tests at -O2 and with ASan/UBSan.
+# Dev-only, not called by run.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

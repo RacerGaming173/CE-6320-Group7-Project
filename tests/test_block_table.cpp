@@ -35,7 +35,7 @@ static void test_insert_lookup() {
     REQUIRE(t.lookup(2) == 200);
     REQUIRE(t.lookup(1) == 100);  // existing entry intact
 
-    REQUIRE(!t.insert(1, 300));   // duplicate: no-op
+    REQUIRE(!t.insert(1, 300));   // a duplicate changes nothing
     REQUIRE(t.lookup(1) == 100);  // unchanged
     REQUIRE(t.size() == 2);
 }
@@ -86,10 +86,11 @@ static void test_missing_ids() {
     REQUIRE(t.size() == 1);  // t still has entry for 42
 }
 
-// NIL (all-ones) is a valid key: the table uses slot state, not key sentinels.
+// The all-ones NIL value is a valid key. The table marks each slot with a state
+// instead of reserving a sentinel key.
 static void test_nil_key() {
     BlockTable t;
-    REQUIRE(t.lookup(NIL) == NIL);   // absent → NIL
+    REQUIRE(t.lookup(NIL) == NIL);   // a missing key returns NIL
     REQUIRE(t.insert(NIL, 48));
     REQUIRE(t.lookup(NIL) == 48);
     REQUIRE(!t.insert(NIL, 64));     // duplicate fails
@@ -103,11 +104,10 @@ static void test_nil_key() {
     REQUIRE(t.empty());
 }
 
-// Verify that deleted (tombstone) slots don't block lookup or update of
-// entries that hash past them in the probe sequence.
+// Tombstone slots must not stop lookup or update of entries that hash past them
+// in the probe sequence.
 static void test_tombstone_probe() {
     BlockTable t;
-    // Insert 20 entries, then remove a contiguous run in the middle.
     for (uint64_t i = 0; i < 20; ++i) t.insert(i, i * 100);
 
     for (uint64_t i = 5; i < 15; ++i) REQUIRE(t.remove(i));
@@ -117,22 +117,20 @@ static void test_tombstone_probe() {
     for (uint64_t i = 15; i < 20; ++i) REQUIRE(t.lookup(i) == i * 100);
     REQUIRE(t.size() == 10);
 
-    // Re-inserting into tombstoned slots should succeed and be visible.
+    // Re-inserts land in tombstone slots.
     for (uint64_t i = 5; i < 15; ++i) {
         REQUIRE(t.insert(i, i * 200));
         REQUIRE(t.lookup(i) == i * 200);
     }
     REQUIRE(t.size() == 20);
 
-    // Update through tombstoned slots.
     for (uint64_t i = 15; i < 20; ++i) {
         REQUIRE(t.update(i, i * 300));
         REQUIRE(t.lookup(i) == i * 300);
     }
 }
 
-// Insert enough entries to trigger multiple resizes and verify every entry
-// survives and remains accessible afterward.
+// Enough entries to resize several times. Every entry must survive each resize.
 static void test_resize() {
     BlockTable t;
     const uint64_t N = 1000;
@@ -142,15 +140,13 @@ static void test_resize() {
 
     for (uint64_t i = 0; i < N; ++i) REQUIRE(t.lookup(i) == i * 16 + 16);
 
-    // Update all entries while the table is large.
     for (uint64_t i = 0; i < N; ++i) REQUIRE(t.update(i, i * 32 + 32));
     for (uint64_t i = 0; i < N; ++i) REQUIRE(t.lookup(i) == i * 32 + 32);
 
-    // Remove all entries.
     for (uint64_t i = 0; i < N; ++i) REQUIRE(t.remove(i));
     REQUIRE(t.empty());
 
-    // Re-insert after clearing to exercise post-tombstone behavior.
+    // Every slot that was used is now a tombstone.
     for (uint64_t i = 0; i < N; ++i) REQUIRE(t.insert(i, i + 1));
     for (uint64_t i = 0; i < N; ++i) REQUIRE(t.lookup(i) == i + 1);
 }
@@ -166,7 +162,7 @@ static void stress(uint64_t operations) {
     for (uint64_t op = 0; op < operations; ++op) {
         const uint64_t action = rng() % 4;
         if (ids.empty() || action == 0) {
-            // insert (may hit a duplicate; check both outcomes)
+            // The ID range is small, so some inserts are duplicates.
             const uint64_t id     = rng() % (operations / 4 + 16);
             const uint64_t offset = (rng() % 65536) * 16 + 16;
             const bool inserted   = t.insert(id, offset);
@@ -178,17 +174,14 @@ static void stress(uint64_t operations) {
                 ids.push_back(id);
             }
         } else if (action == 1) {
-            // lookup a live ID
             const uint64_t id = ids[rng() % ids.size()];
             REQUIRE(t.lookup(id) == ref.at(id));
         } else if (action == 2) {
-            // update a live ID
             const uint64_t id         = ids[rng() % ids.size()];
             const uint64_t new_offset = (rng() % 65536) * 16 + 16;
             REQUIRE(t.update(id, new_offset));
             ref[id] = new_offset;
         } else {
-            // remove a live ID
             const uint64_t pos = rng() % ids.size();
             const uint64_t id  = ids[pos];
             REQUIRE(t.remove(id));
@@ -199,10 +192,8 @@ static void stress(uint64_t operations) {
         REQUIRE(t.size() == ref.size());
     }
 
-    // Final cross-check: every ref entry is reachable.
     for (const auto& [id, offset] : ref) REQUIRE(t.lookup(id) == offset);
 
-    // Clean up and verify empty.
     for (const uint64_t id : ids) REQUIRE(t.remove(id));
     REQUIRE(t.empty());
 

@@ -5,8 +5,8 @@
 //   0        8        16                                  brk-8   brk
 //   | pro hdr| pro ftr| block | block | ... | block | epilogue hdr |
 //
-// The heap knows nothing about free structures: policies supply a callback to
-// coalesce() so they can unlink neighbours before they are absorbed.
+// The heap has no free structure of its own. Policies pass a callback to
+// coalesce() so they can unlink neighbors before they are absorbed.
 #pragma once
 
 #include <cstdint>
@@ -90,8 +90,8 @@ public:
     // must first unlink that successor from its free structure.
     void absorb_next_free(uint64_t off);
 
-    // Merges free block off with free physical neighbours and returns the merged
-    // block's offset. remove_free(nbr) is called for each neighbour before it is
+    // Merges free block off with free physical neighbors and returns the merged
+    // block's offset. remove_free(nbr) is called for each neighbor before it is
     // absorbed, while its link fields are still intact.
     template <class RemoveFree>
     uint64_t coalesce(uint64_t off, RemoveFree&& remove_free);
@@ -105,7 +105,7 @@ public:
 #endif
 
 private:
-    uint64_t heap_extend(uint64_t n);  // the sbrk analogue: the only place mem_ grows
+    uint64_t heap_extend(uint64_t n);  // mimics sbrk, and is the only place mem_ grows
     void write_tags(uint64_t off, uint64_t size, uint64_t flags) {
         put(off, size | flags);
         put(off + size - WSIZE, size | flags);

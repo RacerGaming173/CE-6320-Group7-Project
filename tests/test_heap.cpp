@@ -98,8 +98,8 @@ static void test_split_and_alloc_bits() {
     EXPECT(rest == b + 48);
     EXPECT(h.block_size(b) == 48 && h.block_size(rest) == 208);
     EXPECT(!h.is_alloc(rest));
-    // Two adjacent free blocks right after a split of a free block: the caller
-    // is expected to allocate the front part next.
+    // Splitting a free block leaves two adjacent free blocks until the caller
+    // allocates the front part.
     EXPECT(check_fails_with(h, "adjacent free"));
     h.set_alloc(b, true);
     EXPECT(h.prev_alloc(rest) && h.get(h.footer(rest)) == h.get(rest));
@@ -126,7 +126,7 @@ static void test_coalesce_cases() {
     std::vector<uint64_t> removed;
     auto record = [&](uint64_t off) { removed.push_back(off); };
 
-    // Case 1: both neighbours allocated.
+    // Case 1: both neighbors allocated.
     h.set_alloc(b[1], false);
     EXPECT(h.coalesce(b[1], record) == b[1]);
     EXPECT(removed.empty() && h.block_size(b[1]) == 48);
@@ -226,7 +226,7 @@ static void test_checker_detects_corruption() {
         Heap h;
         std::vector<uint64_t> b = make_blocks(h, {64, 64});
         h.put(b[0], 72 | Heap::ALLOC | Heap::PREV_ALLOC);
-        EXPECT(check_fails_with(h, "reserved flag bits"));  // size 72: bit 3 lands in the flags
+        EXPECT(check_fails_with(h, "reserved flag bits"));  // a size of 72 sets bit 3, a reserved flag bit
     }
     {
         Heap h;
@@ -247,7 +247,7 @@ static void test_checker_detects_corruption() {
 }
 
 static void test_large_blocks() {
-    // malloc-large scale: 26 MiB blocks, growing past the reserved capacity.
+    // 26 MiB blocks as in malloc-large, growing past the reserved capacity.
     const uint64_t MiB = 1ull << 20;
     Heap h(64 * MiB);
     uint64_t a = h.extend(26 * MiB);
@@ -303,7 +303,7 @@ static void test_random_stress(uint64_t ops) {
 
     for (uint64_t i = 0; i < ops && g_failures == 0; ++i) {
         uint64_t r = uniform(0, 99);
-        // Drift the live set up to ~1500 blocks, then hover around it.
+        // Grow the live set to about 1500 blocks, then keep it near that size.
         bool do_alloc = live.empty() || (live.size() < 1500 ? r < 60 : r < 45);
         if (do_alloc) {
             uint64_t req = request_size();
