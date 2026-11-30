@@ -10,7 +10,8 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 .
 ├── README.md
 ├── run.sh                   compiles, replays every trace through every policy,
-│                            writes results/ (the grading entry point, no arguments)
+│                            writes results/ and results/plots/ (the grading entry
+│                            point, no arguments)
 ├── src/                     simulator sources
 │   ├── main.cpp             allocsim driver: runs each trace x policy, writes results
 │   ├── trace.h, trace.cpp   trace reader (strict parser) and stats.csv lookup
@@ -21,8 +22,9 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 │   │                        stats counters) and make_allocator(name)
 │   ├── free_list_allocator.h, .cpp  implicit, explicit (LIFO), segregated first fit
 │   ├── rbtree_alloc.h, .cpp         red-black tree best fit
-│   └── block_table.h, .cpp  trace-ID map for the replay harness: a hash table
-│                            with linear probing (trace ID to header offset)
+│   ├── block_table.h, .cpp  trace-ID map for the replay harness: a hash table
+│   │                        with linear probing (trace ID to live-block record)
+│   └── plot/plot_results.cpp  separate program: SVG charts from results/*.csv
 ├── tests/                   dev-only tests, NOT called by run.sh
 │   ├── test_heap.cpp        heap tests (unit, checker negative, random stress)
 │   ├── run_tests.sh         builds + runs the heap tests at -O2 and with ASan/UBSan
@@ -31,6 +33,9 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 │   ├── test_block_table.cpp          block table tests (unit, tombstones, resize, and
 │   │                                 a random stress run checked against std::unordered_map)
 │   ├── run_block_table_tests.sh      builds + runs them at -O2 and with ASan/UBSan
+│   ├── test_rbtree_alloc.cpp         red-black tree policy tests (best fit, checker
+│   │                                 corruption, random stress vs. brute-force best fit)
+│   ├── run_rbtree_tests.sh           builds + runs them at -O2 and with ASan/UBSan
 │   ├── test_replay.cpp               trace reader errors, stats.csv lookup, replay metrics
 │   ├── run_replay_tests.sh           runs them, then heap-checked allocsim on trace prefixes
 │   └── replay_allocator_trace.cpp    replays one trace through any policy with checks
@@ -70,7 +75,23 @@ It writes three files:
 - `results/metrics.csv` has one row per trace and policy with every measured
   value, including the allocator counters and hash table probes.
 - `results/fragmentation.csv` has about 200 heap samples per trace and policy
-  (live bytes, heap bytes, free bytes, largest free block), for plotting.
+  (live bytes, heap bytes, free bytes, largest free block).
+
+It then compiles `src/plot/plot_results.cpp` and draws seven SVG charts from
+those CSVs into `results/plots/`. The plotter uses only the C++ standard
+library, so no plotting tool is needed. If plotting fails, `run.sh` prints a
+warning and still succeeds, because the CSVs and summary are already complete.
+Open the SVGs in a browser. Hovering a mark shows its value, and the charts
+follow the browser's light or dark mode.
+
+| Chart | Shows |
+|---|---|
+| `utilization.svg`, `throughput.svg`, `fragmentation.svg`, `blocks_per_search.svg` | one panel per trace, one bar per policy |
+| `probes_per_search.svg` | hash table probes per search, one bar per trace |
+| `fragmentation_over_time.svg`, `heap_over_time.svg` | one panel per trace, one line per policy over the trace's ops |
+
+To redraw the charts from existing results without replaying, run
+`./build/plot_results results`.
 
 The metrics are defined as follows:
 
@@ -98,8 +119,17 @@ To run the tests on Linux or WSL with g++ or clang++:
 bash tests/run_tests.sh              # heap only, default 100000 random stress ops
 bash tests/run_allocator_tests.sh    # free-list policies
 bash tests/run_block_table_tests.sh  # trace-ID hash table
+bash tests/run_rbtree_tests.sh       # red-black tree policy
 bash tests/run_replay_tests.sh       # trace reader, replay metrics, heap-checked prefixes
 ```
+
+In `HEAP_CHECK` builds, the red-black tree's `check()` verifies the tree
+itself as well as the heap. It checks (size, offset) order, parent links, a
+black root, no red node with a red parent, equal black heights, the height
+bound, and that the tree holds exactly the heap's free blocks.
+`run_rbtree_tests.sh` corrupts the tree nine ways to show the checker catches
+each one. It also compares every malloc in a 100,000-op random run against a
+brute-force best-fit scan.
 
 `run_replay_tests.sh` ends by building `allocsim` with `HEAP_CHECK` and the
 sanitizers and replaying the first 10,000 ops of each trace with a full heap
