@@ -225,8 +225,8 @@ static void test_checker_detects_corruption() {
     {
         Heap h;
         std::vector<uint64_t> b = make_blocks(h, {64, 64});
-        h.put(b[0], 72 | Heap::ALLOC | Heap::PREV_ALLOC);
-        EXPECT(check_fails_with(h, "reserved flag bits"));  // a size of 72 sets bit 3, a reserved flag bit
+        h.put(b[0], 72 | Heap::ALLOC | Heap::PREV_ALLOC);  // 72 sets bit 3, a reserved flag
+        EXPECT(check_fails_with(h, "reserved flag bits"));
     }
     {
         Heap h;

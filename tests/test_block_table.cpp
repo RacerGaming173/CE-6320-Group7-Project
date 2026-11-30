@@ -151,6 +151,28 @@ static void test_resize() {
     for (uint64_t i = 0; i < N; ++i) REQUIRE(t.lookup(i) == i + 1);
 }
 
+static void test_probe_counts() {
+    BlockTable t;
+    REQUIRE(t.lookup(7) == NIL);  // an empty table returns without searching
+    REQUIRE(t.probe_stats().searches == 0 && t.probe_stats().probes == 0);
+
+    REQUIRE(t.insert(1, 16));
+    REQUIRE(t.probe_stats().searches == 1 && t.probe_stats().probes == 1);
+    REQUIRE(t.lookup(1) == 16);
+    REQUIRE(t.probe_stats().searches == 2 && t.probe_stats().probes == 2);
+
+    // The 13th insert into 16 slots grows the table. Rehashing the 12 existing
+    // entries must not count, so the insert adds exactly one search.
+    for (uint64_t i = 2; i <= 12; ++i) REQUIRE(t.insert(i, i * 16));
+    const BlockTable::ProbeStats before = t.probe_stats();
+    REQUIRE(before.searches == 13 && before.probes >= 13);
+    REQUIRE(t.insert(13, 13 * 16));
+    REQUIRE(t.probe_stats().searches == before.searches + 1);
+    REQUIRE(t.probe_stats().probes > before.probes);
+    REQUIRE(t.probe_stats().probes <= before.probes + 14);
+    for (uint64_t i = 1; i <= 13; ++i) REQUIRE(t.lookup(i) == i * 16);
+}
+
 // Cross-check every operation against std::unordered_map across random
 // inserts, lookups, updates, and removes.
 static void stress(uint64_t operations) {
@@ -212,6 +234,7 @@ int main(int argc, char** argv) {
         test = "NIL key";             test_nil_key();
         test = "tombstone probe";     test_tombstone_probe();
         test = "resize";              test_resize();
+        test = "probe counts";        test_probe_counts();
         test = "stress";              stress(operations);
     } catch (const std::exception& failure) {
         std::fprintf(stderr, "%s failed at %s\n", test, failure.what());

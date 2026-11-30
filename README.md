@@ -9,7 +9,12 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 ```
 .
 ├── README.md
+├── run.sh                   compiles, replays every trace through every policy,
+│                            writes results/ (the grading entry point, no arguments)
 ├── src/                     simulator sources
+│   ├── main.cpp             allocsim driver: runs each trace x policy, writes results
+│   ├── trace.h, trace.cpp   trace reader (strict parser) and stats.csv lookup
+│   ├── replay.h, replay.cpp timed replay loop and metrics
 │   ├── heap.h, heap.cpp     simulated heap: sbrk-style growth, boundary tags,
 │   │                        split/coalesce primitives, heap checker (HEAP_CHECK)
 │   ├── allocator.h, .cpp    common policy interface (init/malloc/free/realloc,
@@ -26,6 +31,8 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
 │   ├── test_block_table.cpp          block table tests (unit, tombstones, resize, and
 │   │                                 a random stress run checked against std::unordered_map)
 │   ├── run_block_table_tests.sh      builds + runs them at -O2 and with ASan/UBSan
+│   ├── test_replay.cpp               trace reader errors, stats.csv lookup, replay metrics
+│   ├── run_replay_tests.sh           runs them, then heap-checked allocsim on trace prefixes
 │   └── replay_allocator_trace.cpp    replays one trace through any policy with checks
 ├── traces/                  bundled workloads (input data for run.sh)
 │   ├── *.trace.gz           one gzip'd text trace per benchmark
@@ -39,16 +46,66 @@ from [mimalloc-bench](https://github.com/daanx/mimalloc-bench).
     └── verify_traces.sh     strictly re-validates every bundled trace (portable)
 ```
 
+`build/` (binaries, decompressed traces) and `results/` are generated and not
+committed.
+
+## How to run
+
+```bash
+bash run.sh
+```
+
+It needs bash, gzip, and g++ or clang++ with C++17, and takes no arguments.
+It compiles `src/*.cpp` into `build/allocsim`, decompresses `traces/*.trace.gz`
+into `build/traces/`, and replays every trace through the four policies
+(`implicit`, `explicit`, `segregated`, `rbtree`). A full run takes about a
+minute, most of it the implicit policy on larson1 and redis. The implicit
+policy is skipped on alloc-test1, where it would take far longer, and is
+reported as `n/a`. malloc-large needs about 550 MB of memory.
+
+It writes three files:
+
+- `results/summary.txt` has a table per trace with throughput, utilization,
+  fragmentation, blocks examined per fit search, and heap size for each policy.
+- `results/metrics.csv` has one row per trace and policy with every measured
+  value, including the allocator counters and hash table probes.
+- `results/fragmentation.csv` has about 200 heap samples per trace and policy
+  (live bytes, heap bytes, free bytes, largest free block), for plotting.
+
+The metrics are defined as follows:
+
+- **Throughput** is ops per second over the replay loop only. The clock stops
+  for trace parsing and fragmentation sampling. It includes the trace-ID hash
+  table, which does identical work for every policy.
+- **Utilization** is the peak of live requested bytes divided by the final heap
+  size. The heap never shrinks, so the final size is the peak.
+- **Fragmentation** is 1 - largest free block / total free bytes, from a walk
+  over every heap block at about 200 evenly spaced points per trace.
+- **Blocks per search** is the blocks or tree nodes a policy examines per fit
+  search. **Probes per search** is the hash table slots visited per insert,
+  lookup, or remove.
+
+As a replay check, `allocsim` compares each run's op count, peak live bytes,
+and peak live blocks with `traces/stats.csv`. These numbers depend only on the
+trace, so any mismatch means a simulator bug. On a mismatch `run.sh` exits
+nonzero and `summary.txt` says which trace failed.
+
 ## Running the tests
 
-`run.sh` (the grading entry point) is not written yet. To run the tests on
-Linux or WSL with g++ or clang++:
+To run the tests on Linux or WSL with g++ or clang++:
 
 ```bash
 bash tests/run_tests.sh              # heap only, default 100000 random stress ops
 bash tests/run_allocator_tests.sh    # free-list policies
 bash tests/run_block_table_tests.sh  # trace-ID hash table
+bash tests/run_replay_tests.sh       # trace reader, replay metrics, heap-checked prefixes
 ```
+
+`run_replay_tests.sh` ends by building `allocsim` with `HEAP_CHECK` and the
+sanitizers and replaying the first 10,000 ops of each trace with a full heap
+check after every op. Pass a number to change the prefix length. The same
+binary takes `--policy NAME`, `--max-ops N`, `--samples N`, and
+`--check-every N` for debugging a single policy or trace.
 
 The heap tests use no allocation policy. They call the heap's primitives
 (`extend`, `split`, `set_alloc`, `coalesce`) directly and run the heap checker
@@ -58,7 +115,8 @@ To replay one bundled trace through a policy (`implicit`, `explicit`,
 `segregated`, or `rbtree`) with heap checks and payload checks:
 
 ```bash
-g++ -std=c++17 -O2 -DHEAP_CHECK -Isrc src/*.cpp tests/replay_allocator_trace.cpp -o build/replay
+g++ -std=c++17 -O2 -DHEAP_CHECK -Isrc src/heap.cpp src/allocator.cpp src/free_list_allocator.cpp \
+    src/rbtree_alloc.cpp tests/replay_allocator_trace.cpp -o build/replay
 gzip -dc traces/redis.trace.gz | ./build/replay rbtree 0 0   # POLICY OP_LIMIT RESERVE_BYTES
 ```
 

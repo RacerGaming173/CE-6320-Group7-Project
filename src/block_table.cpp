@@ -12,7 +12,9 @@ uint64_t BlockTable::find_slot(uint64_t key, bool& found) const {
     const uint64_t mask = cap_ - 1;
     uint64_t idx = mix(key) & mask;
     uint64_t first_dead = cap_;  // cap_ means "no tombstone seen yet"
+    ++probe_stats_.searches;
     for (uint64_t i = 0; i < cap_; ++i) {
+        ++probe_stats_.probes;
         const Slot& s = slots_[idx];
         if (s.state == State::Empty) {
             found = false;
@@ -35,6 +37,7 @@ uint64_t BlockTable::find_slot(uint64_t key, bool& found) const {
 
 void BlockTable::grow() {
     const uint64_t new_cap = cap_ == 0 ? MIN_CAP : cap_ * 2;
+    const ProbeStats counted = probe_stats_;
     std::vector<Slot> old = std::move(slots_);
     slots_.assign(new_cap, Slot{});
     cap_ = new_cap;
@@ -46,6 +49,7 @@ void BlockTable::grow() {
         slots_[idx] = s;
         ++size_;
     }
+    probe_stats_ = counted;
 }
 
 bool BlockTable::insert(uint64_t id, uint64_t offset) {
